@@ -9,11 +9,6 @@ unit System.JSON;
    It allows code written for Delphi's System.JSON to be easily ported to Lazarus
    with minimal or no changes.
    
-   LEGAL NOTE:
-   This is a clean-room API-compatible implementation. APIs are not copyrightable
-   (Google v. Oracle, 2021). This implementation is entirely original code that
-   provides method/class signature compatibility for easier code porting.
-   
    Supported Classes:
    - TJSONValue      (base class for all JSON values)
    - TJSONObject     (JSON object: key-value pairs)
@@ -35,8 +30,8 @@ unit System.JSON;
        S := '{"name": "John", "age": 30}';
        Obj := TJSONObject.ParseJSONValue(S) as TJSONObject;
        try
-         WriteLn(Obj.GetValue<string>('name'));
-         WriteLn(Obj.GetValue<Integer>('age'));
+         WriteLn(Obj.GetValueString('name'));
+         WriteLn(Obj.GetValueInt('age'));
        finally
          Obj.Free;
        end;
@@ -157,6 +152,7 @@ type
   private
     FPairs: TJSONPairList;
     function GetPair(Index: Integer): TJSONPair;
+    function Lookup(const Name: string): TJSONValue;
     function GetCount: Integer;
   public
     constructor Create; overload;
@@ -177,18 +173,14 @@ type
     function AddPair(const Str: string; AValue: Boolean): TJSONObject; overload;
     function AddPair(const Str: TJSONString; const AValue: TJSONValue): TJSONObject; overload;
     
-    // Removing pairs
-    // Removes and returns the TJSONPair with name PairName.
-    // NOTE: Ownership semantics -- the returned TJSONPair is not freed by the
-    // TObjectList that holds the pairs. The caller is responsible for freeing
-    // the returned TJSONPair (and, transitively, its JsonValue if desired).
-    // If the pair is not found, the function returns nil.
+    { Returns nil or transfers the pair to the caller.
+      Free the returned pair once. It owns its key and value. }
     function RemovePair(const PairName: string): TJSONPair;
     
     // Getting values
     function Get(const PairName: string): TJSONPair; overload;
     function Get(Index: Integer): TJSONPair; overload;
-    function GetValue(const Name: string): TJSONValue;
+    function GetValue(const Name: string): TJSONValue; reintroduce;
     
     // Typed value access
     function GetValueString(const Name: string; DefaultValue: string = ''): string;
@@ -333,351 +325,86 @@ type
 implementation
 
 uses
-  Math;
-
-{ Helper functions }
-
-function EscapeJSONString(const S: string): string;
-var
-  I: Integer;
-  C: Char;
-begin
-  Result := '';
-  for I := 1 to Length(S) do
-  begin
-    C := S[I];
-    case C of
-      #8:  Result := Result + '\b';
-      #9:  Result := Result + '\t';
-      #10: Result := Result + '\n';
-      #12: Result := Result + '\f';
-      #13: Result := Result + '\r';
-      '"': Result := Result + '\"';
-      '\': Result := Result + '\\';
-      else
-        if Ord(C) < 32 then
-          Result := Result + Format('\u%.4x', [Ord(C)])
-        else
-          Result := Result + C;
-    end;
-  end;
-end;
-
-{ Simple JSON Parser for this compatibility layer }
+  Math, SimpleJSON, SimpleJSON.Scanner, SimpleJSON.Parser, SimpleJSON.Writer;
 
 type
-  TSimpleJSONParser = class
+  TSimpleJSONParser = class(TJSONReader)
   private
-    FData: string;
-    FPos: Integer;
     FUseBool: Boolean;
-    
-    procedure SkipWhitespace;
-    function PeekChar: Char;
-    function ReadChar: Char;
-    function ReadString: string;
-    function ReadNumber: string;
     function ParseValue: TJSONValue;
-    function ParseObject: TJSONObject;
-    function ParseArray: TJSONArray;
-    function ParseString: TJSONString;
-    function ParseNumber: TJSONNumber;
-    function ParseTrue: TJSONValue;
-    function ParseFalse: TJSONValue;
-    function ParseNull: TJSONNull;
   public
-    constructor Create(const AData: string; AUseBool: Boolean = True);
-    function Parse: TJSONValue;
+    function Parse(const Data: string; UseBool: Boolean): TJSONValue;
   end;
-
-constructor TSimpleJSONParser.Create(const AData: string; AUseBool: Boolean = True);
-begin
-  inherited Create;
-  FData := AData;
-  FPos := 1;
-  FUseBool := AUseBool;
-end;
-
-procedure TSimpleJSONParser.SkipWhitespace;
-begin
-  while (FPos <= Length(FData)) and (FData[FPos] in [' ', #9, #10, #13]) do
-    Inc(FPos);
-end;
-
-function TSimpleJSONParser.PeekChar: Char;
-begin
-  SkipWhitespace;
-  if FPos <= Length(FData) then
-    Result := FData[FPos]
-  else
-    Result := #0;
-end;
-
-function TSimpleJSONParser.ReadChar: Char;
-begin
-  Result := PeekChar;
-  if FPos <= Length(FData) then
-    Inc(FPos);
-end;
-
-function TSimpleJSONParser.ReadString: string;
-var
-  C: Char;
-  Unicode: string;
-begin
-  Result := '';
-  if ReadChar <> '"' then
-    raise EJSONParseException.Create('Expected "');
-    
-  while FPos <= Length(FData) do
-  begin
-    C := FData[FPos];
-    Inc(FPos);
-    
-    if C = '"' then
-      Exit;
-      
-    if C = '\' then
-    begin
-      if FPos > Length(FData) then
-        raise EJSONParseException.Create('Unexpected end of escape sequence');
-        
-      C := FData[FPos];
-      Inc(FPos);
-      
-      case C of
-        '"': Result := Result + '"';
-        '\': Result := Result + '\';
-        '/': Result := Result + '/';
-        'b': Result := Result + #8;
-        'f': Result := Result + #12;
-        'n': Result := Result + #10;
-        'r': Result := Result + #13;
-        't': Result := Result + #9;
-        'u': begin
-          if FPos + 3 > Length(FData) then
-            raise EJSONParseException.Create('Invalid unicode escape');
-          Unicode := Copy(FData, FPos, 4);
-          Result := Result + Char(StrToInt('$' + Unicode));
-          Inc(FPos, 4);
-        end;
-        else
-          raise EJSONParseException.CreateFmt('Invalid escape sequence: \%s', [C]);
-      end;
-    end
-    else
-      Result := Result + C;
-  end;
-  
-  raise EJSONParseException.Create('Unterminated string');
-end;
-
-function TSimpleJSONParser.ReadNumber: string;
-var
-  C: Char;
-begin
-  Result := '';
-  
-  // Optional minus
-  if (FPos <= Length(FData)) and (FData[FPos] = '-') then
-  begin
-    Result := Result + FData[FPos];
-    Inc(FPos);
-  end;
-  
-  // Integer part
-  while (FPos <= Length(FData)) and (FData[FPos] in ['0'..'9']) do
-  begin
-    Result := Result + FData[FPos];
-    Inc(FPos);
-  end;
-  
-  // Fractional part
-  if (FPos <= Length(FData)) and (FData[FPos] = '.') then
-  begin
-    Result := Result + FData[FPos];
-    Inc(FPos);
-    while (FPos <= Length(FData)) and (FData[FPos] in ['0'..'9']) do
-    begin
-      Result := Result + FData[FPos];
-      Inc(FPos);
-    end;
-  end;
-  
-  // Exponent part
-  if (FPos <= Length(FData)) and (FData[FPos] in ['e', 'E']) then
-  begin
-    Result := Result + FData[FPos];
-    Inc(FPos);
-    if (FPos <= Length(FData)) and (FData[FPos] in ['+', '-']) then
-    begin
-      Result := Result + FData[FPos];
-      Inc(FPos);
-    end;
-    while (FPos <= Length(FData)) and (FData[FPos] in ['0'..'9']) do
-    begin
-      Result := Result + FData[FPos];
-      Inc(FPos);
-    end;
-  end;
-end;
 
 function TSimpleJSONParser.ParseValue: TJSONValue;
 var
-  C: Char;
-begin
-  C := PeekChar;
-  case C of
-    '{': Result := ParseObject;
-    '[': Result := ParseArray;
-    '"': Result := ParseString;
-    't': Result := ParseTrue;
-    'f': Result := ParseFalse;
-    'n': Result := ParseNull;
-    '-', '0'..'9': Result := ParseNumber;
-    else
-      raise EJSONParseException.CreateFmt('Unexpected character: %s at position %d', [C, FPos]);
-  end;
-end;
-
-function TSimpleJSONParser.ParseObject: TJSONObject;
-var
+  Token: TJSONToken;
   Key: string;
-  Value: TJSONValue;
+  Obj: TJSONObject;
+  Arr: TJSONArray;
 begin
-  Result := TJSONObject.Create;
-  try
-    if ReadChar <> '{' then
-      raise EJSONParseException.Create('Expected {');
-      
-    if PeekChar = '}' then
-    begin
-      ReadChar;
-      Exit;
-    end;
-    
-    repeat
-      // Read key
-      SkipWhitespace;
-      Key := ReadString;
-      
-      // Read colon
-      SkipWhitespace;
-      if ReadChar <> ':' then
-        raise EJSONParseException.Create('Expected :');
-        
-      // Read value
-      SkipWhitespace;
-      Value := ParseValue;
-      
-      Result.AddPair(Key, Value);
-      
-      // Check for more pairs
-      SkipWhitespace;
-      if PeekChar = ',' then
-        ReadChar
+  Token := ReadValue;
+  case Token.TokenType of
+    ttCurlyOpen:
+      begin
+        Obj := TJSONObject.Create;
+        try
+          while HasNext(ttCurlyClose, Obj.Count = 0) do
+          begin
+            Key := ReadKey;
+            Obj.AddPair(Key, ParseValue());
+          end;
+          Result := Obj;
+        except
+          Obj.Free;
+          raise;
+        end;
+      end;
+    ttSquareOpen:
+      begin
+        Arr := TJSONArray.Create;
+        try
+          while HasNext(ttSquareClose, Arr.Count = 0) do
+            Arr.Add(ParseValue());
+          Result := Arr;
+        except
+          Arr.Free;
+          raise;
+        end;
+      end;
+    ttString: Result := TJSONString.Create(Token.Value);
+    ttNumber:
+      begin
+        // The scanner has already validated the number. Keep every digit.
+        Result := TJSONNumber.Create;
+        TJSONNumber(Result).FValue := Token.Value;
+      end;
+    ttTrue, ttFalse:
+      if not FUseBool then
+        Result := TJSONBool.Create(Token.TokenType = ttTrue)
+      else if Token.TokenType = ttTrue then
+        Result := TJSONTrue.Create
       else
-        Break;
-    until False;
-    
-    if ReadChar <> '}' then
-      raise EJSONParseException.Create('Expected }');
-  except
-    Result.Free;
-    raise;
+        Result := TJSONFalse.Create;
+    ttNull: Result := TJSONNull.Create;
   end;
 end;
 
-function TSimpleJSONParser.ParseArray: TJSONArray;
-var
-  Value: TJSONValue;
+function TSimpleJSONParser.Parse(const Data: string; UseBool: Boolean): TJSONValue;
 begin
-  Result := TJSONArray.Create;
+  FUseBool := UseBool;
+  Result := nil;
   try
-    if ReadChar <> '[' then
-      raise EJSONParseException.Create('Expected [');
-      
-    if PeekChar = ']' then
-    begin
-      ReadChar;
-      Exit;
-    end;
-    
-    repeat
-      SkipWhitespace;
-      Value := ParseValue;
-      Result.Add(Value);
-      
-      SkipWhitespace;
-      if PeekChar = ',' then
-        ReadChar
-      else
-        Break;
-    until False;
-    
-    if ReadChar <> ']' then
-      raise EJSONParseException.Create('Expected ]');
+    Start(Data);
+    Result := ParseValue;
+    Finish;
   except
-    Result.Free;
-    raise;
+    on E: SimpleJSON.EJSONException do
+    begin
+      Result.Free;
+      raise EJSONParseException.Create(E.Message);
+    end;
   end;
-end;
-
-function TSimpleJSONParser.ParseString: TJSONString;
-begin
-  Result := TJSONString.Create(ReadString);
-end;
-
-function TSimpleJSONParser.ParseNumber: TJSONNumber;
-begin
-  Result := TJSONNumber.Create(ReadNumber);
-end;
-
-function TSimpleJSONParser.ParseTrue: TJSONValue;
-begin
-  if Copy(FData, FPos, 4) = 'true' then
-  begin
-    Inc(FPos, 4);
-    if FUseBool then
-      Result := TJSONTrue.Create
-    else
-      Result := TJSONBool.Create(True);
-  end
-  else
-    raise EJSONParseException.Create('Expected true');
-end;
-
-function TSimpleJSONParser.ParseFalse: TJSONValue;
-begin
-  if Copy(FData, FPos, 5) = 'false' then
-  begin
-    Inc(FPos, 5);
-    if FUseBool then
-      Result := TJSONFalse.Create
-    else
-      Result := TJSONBool.Create(False);
-  end
-  else
-    raise EJSONParseException.Create('Expected false');
-end;
-
-function TSimpleJSONParser.ParseNull: TJSONNull;
-begin
-  if Copy(FData, FPos, 4) = 'null' then
-  begin
-    Inc(FPos, 4);
-    Result := TJSONNull.Create;
-  end
-  else
-    raise EJSONParseException.Create('Expected null');
-end;
-
-function TSimpleJSONParser.Parse: TJSONValue;
-begin
-  Result := ParseValue;
-  SkipWhitespace;
-  if FPos <= Length(FData) then
-    raise EJSONParseException.CreateFmt('Unexpected data at position %d', [FPos]);
 end;
 
 { TJSONValue }
@@ -712,18 +439,10 @@ class function TJSONValue.ParseJSONValue(const Data: string; UseBool: Boolean; R
 var
   Parser: TSimpleJSONParser;
 begin
-  Result := nil;
-  if Data = '' then
-  begin
-    if RaiseExc then
-      raise EJSONParseException.Create('Empty JSON data');
-    Exit;
-  end;
-  
-  Parser := TSimpleJSONParser.Create(Data, UseBool);
+  Parser := TSimpleJSONParser.Create;
   try
     try
-      Result := Parser.Parse;
+      Result := Parser.Parse(Data, UseBool);
     except
       on E: EJSONParseException do
       begin
@@ -742,13 +461,15 @@ class function TJSONValue.ParseJSONValue(const Data: TBytes; Offset: Integer; Is
 var
   S: string;
   Enc: TEncoding;
+  Bytes: UTF8String;
 begin
   if IsUTF8 then
     Enc := TEncoding.UTF8
   else
     Enc := TEncoding.Unicode;
     
-  S := Enc.GetString(Data, Offset, Length(Data) - Offset);
+  Bytes := UTF8Encode(Enc.GetString(Data, Offset, Length(Data) - Offset));
+  SetString(S, PAnsiChar(Bytes), Length(Bytes));
   Result := ParseJSONValue(S);
 end;
 
@@ -789,7 +510,7 @@ function TJSONValue.Format(IndentSize: Integer): string;
           if not First then
             Result := Result + ',' + LineEnding;
           First := False;
-          Result := Result + NextIndentStr + '"' + EscapeJSONString(Obj.Pairs[I].JsonString.Value) + '": ';
+          Result := Result + NextIndentStr + Obj.Pairs[I].JsonString.ToJSON + ': ';
           Result := Result + FormatValue(Obj.Pairs[I].JsonValue, Indent + IndentSize);
         end;
         Result := Result + LineEnding + IndentStr + '}';
@@ -826,7 +547,7 @@ function TJSONValue.ToBytes(Encoding: TEncoding = nil): TBytes;
 begin
   if Encoding = nil then
     Encoding := TEncoding.UTF8;
-  Result := Encoding.GetBytes(ToJSON);
+  Result := Encoding.GetBytes(UTF8Decode(ToJSON));
 end;
 
 function TJSONValue.Value: string;
@@ -906,64 +627,42 @@ end;
 
 function TJSONValue.FindValue(const APath: string): TJSONValue;
 var
-  Parts: TStringArray;
-  Current: TJSONValue;
-  I, Index: Integer;
   Part: string;
+  P, Start, Index: Integer;
 begin
-  Result := nil;
-  if APath = '' then
+  Result := Self;
+  for Part in APath.Split(['.']) do
   begin
-    Result := Self;
-    Exit;
-  end;
-  
-  // Simple path parsing (supports . and [] notation)
-  Parts := APath.Split(['.']);
-  Current := Self;
-  
-  for I := 0 to Length(Parts) - 1 do
-  begin
-    Part := Parts[I];
     if Part = '' then
       Continue;
-      
-    // Check for array index
-    if (Pos('[', Part) > 0) then
+    P := 1;
+    while (P <= Length(Part)) and (Part[P] <> '[') do
+      Inc(P);
+    if P > 1 then
     begin
-      // Handle array index notation
-      Index := Pos('[', Part);
-      if Index = 1 then
-      begin
-        // Pure array index like [0]
-        if Current is TJSONArray then
-        begin
-          Part := Copy(Part, 2, Length(Part) - 2);
-          if TryStrToInt(Part, Index) then
-            Current := TJSONArray(Current).Items[Index]
-          else
-            Exit(nil);
-        end
-        else
-          Exit(nil);
-      end
-      else
-      begin
-        // Property with array index like items[0]
-        // Not fully implemented - basic path support only
+      if not (Result is TJSONObject) then
         Exit(nil);
-      end;
-    end
-    else if Current is TJSONObject then
-      Current := TJSONObject(Current).GetValue(Part)
-    else
-      Exit(nil);
-      
-    if Current = nil then
+      Result := TJSONObject(Result).GetValue(Copy(Part, 1, P - 1));
+    end;
+
+    // An array can be the root, a property, or an element of another array.
+    while P <= Length(Part) do
+    begin
+      if (Part[P] <> '[') or not (Result is TJSONArray) then
+        Exit(nil);
+      Inc(P);
+      Start := P;
+      while (P <= Length(Part)) and (Part[P] in ['0'..'9']) do
+        Inc(P);
+      if (P > Length(Part)) or (Part[P] <> ']') or
+         not TryStrToInt(Copy(Part, Start, P - Start), Index) then
+        Exit(nil);
+      Result := TJSONArray(Result)[Index];
+      Inc(P);
+    end;
+    if Result = nil then
       Exit;
   end;
-  
-  Result := Current;
 end;
 
 function TJSONValue.TryGetValueString(const APath: string; out AValue: string): Boolean;
@@ -1211,11 +910,6 @@ begin
   Result := AddPair(TJSONPair.Create(Str, AValue));
 end;
 
-// Note: RemovePair removes the pair from the internal list and returns it to
-// the caller. The internal list temporarily disables ownership so the caller
-// receives the pair object; the caller is responsible for freeing the
-// returned TJSONPair (and its JsonValue if necessary). If the pair is not
-// found, the function returns nil.
 function TJSONObject.RemovePair(const PairName: string): TJSONPair;
 var
   I: Integer;
@@ -1265,11 +959,19 @@ begin
     Result := nil;
 end;
 
+function TJSONObject.Lookup(const Name: string): TJSONValue;
+begin
+  // Preserve literal dotted names for callers that already use those keys.
+  Result := GetValue(Name);
+  if (Result = nil) and ((Pos('.', Name) > 0) or (Pos('[', Name) > 0)) then
+    Result := FindValue(Name);
+end;
+
 function TJSONObject.GetValueString(const Name: string; DefaultValue: string): string;
 var
   V: TJSONValue;
 begin
-  V := GetValue(Name);
+  V := Lookup(Name);
   if (V <> nil) and (V is TJSONString) then
     Result := TJSONString(V).Value
   else
@@ -1280,7 +982,7 @@ function TJSONObject.GetValueInt(const Name: string; DefaultValue: Integer): Int
 var
   V: TJSONValue;
 begin
-  V := GetValue(Name);
+  V := Lookup(Name);
   if (V <> nil) and (V is TJSONNumber) then
     Result := TJSONNumber(V).AsInt
   else
@@ -1291,7 +993,7 @@ function TJSONObject.GetValueInt64(const Name: string; DefaultValue: Int64): Int
 var
   V: TJSONValue;
 begin
-  V := GetValue(Name);
+  V := Lookup(Name);
   if (V <> nil) and (V is TJSONNumber) then
     Result := TJSONNumber(V).AsInt64
   else
@@ -1302,7 +1004,7 @@ function TJSONObject.GetValueDouble(const Name: string; DefaultValue: Double): D
 var
   V: TJSONValue;
 begin
-  V := GetValue(Name);
+  V := Lookup(Name);
   if (V <> nil) and (V is TJSONNumber) then
     Result := TJSONNumber(V).AsDouble
   else
@@ -1313,7 +1015,7 @@ function TJSONObject.GetValueBool(const Name: string; DefaultValue: Boolean): Bo
 var
   V: TJSONValue;
 begin
-  V := GetValue(Name);
+  V := Lookup(Name);
   if (V <> nil) and (V is TJSONBool) then
     Result := TJSONBool(V).AsBoolean
   else
@@ -1548,7 +1250,7 @@ end;
 
 function TJSONString.ToJSON: string;
 begin
-  Result := '"' + EscapeJSONString(FValue) + '"';
+  Result := QuoteJSONString(FValue);
 end;
 
 function TJSONString.Clone: TJSONValue;
@@ -1570,23 +1272,11 @@ begin
 end;
 
 constructor TJSONNumber.Create(const AValue: Double);
-var
-  JSONFormat: TFormatSettings;
 begin
   inherited Create;
-  JSONFormat := DefaultFormatSettings;
-  JSONFormat.DecimalSeparator := '.';
-  JSONFormat.ThousandSeparator := #0;
-  FValue := FloatToStr(AValue, JSONFormat);
-  
-  // Remove trailing zeros after decimal point
-  if Pos('.', FValue) > 0 then
-  begin
-    while (Length(FValue) > 0) and (FValue[Length(FValue)] = '0') do
-      SetLength(FValue, Length(FValue) - 1);
-    if (Length(FValue) > 0) and (FValue[Length(FValue)] = '.') then
-      SetLength(FValue, Length(FValue) - 1);
-  end;
+  if IsNan(AValue) or IsInfinite(AValue) then
+    raise EJSONException.Create('A JSON number must be finite');
+  FValue := FormatJSONNumber(AValue);
 end;
 
 constructor TJSONNumber.Create(const AValue: Integer);
@@ -1602,9 +1292,25 @@ begin
 end;
 
 constructor TJSONNumber.Create(const AValue: string);
+var
+  Scanner: TJSONScanner;
+  Token: TJSONToken;
 begin
   inherited Create;
-  FValue := AValue;
+  Scanner := TJSONScanner.Create(AValue);
+  try
+    try
+      Token := Scanner.GetNextToken;
+    except
+      on E: SimpleJSON.EJSONException do
+        raise EJSONException.Create(E.Message);
+    end;
+    if (Token.TokenType <> ttNumber) or (Token.Value <> AValue) then
+      raise EJSONException.Create('Expected a single JSON number');
+    FValue := AValue;
+  finally
+    Scanner.Free;
+  end;
 end;
 
 function TJSONNumber.Value: string;
@@ -1613,12 +1319,8 @@ begin
 end;
 
 function TJSONNumber.AsDouble: Double;
-var
-  JSONFormat: TFormatSettings;
 begin
-  JSONFormat := DefaultFormatSettings;
-  JSONFormat.DecimalSeparator := '.';
-  Result := StrToFloat(FValue, JSONFormat);
+  Result := StrToFloat(FValue, JSONFormatSettings);
 end;
 
 function TJSONNumber.AsInt: Integer;

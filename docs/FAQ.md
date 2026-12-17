@@ -1,142 +1,86 @@
 # SimpleJSON-FP FAQ
 
-> [!NOTE]
-> This library was extracted from [TidyKit-FP](https://github.com/ikelaiah/tidykit-fp). It contains only the JSON functionality from the original library.
+[User guide](SimpleJSON.md) · [Cheat sheet](cheat-sheet.md) · [Delphi migration](System.JSON-Compatibility.md)
 
-## Contents
+## Why did a lookup return nil?
 
-- [SimpleJSON-FP FAQ](#simplejson-fp-faq)
-  - [Contents](#contents)
-  - [Why does SimpleJSON-FP use ARC (Automatic Reference Counting) and interfaces?](#why-does-simplejson-fp-use-arc-automatic-reference-counting-and-interfaces)
-  - [Performance: Automatic vs Manual Memory Management](#performance-automatic-vs-manual-memory-management)
-    - [For Experienced: "Why use automatic when manual is more performant?"](#for-experienced-why-use-automatic-when-manual-is-more-performant)
-    - [For New Users: "Why does SimpleJSON-FP require no manual freeing of objects?"](#for-new-users-why-does-simplejson-fp-require-no-manual-freeing-of-objects)
-  - [What is a Factory Method? How is it different from interfaces or static functions?](#what-is-a-factory-method-how-is-it-different-from-interfaces-or-static-functions)
-  - [Summary](#summary)
+A key may be missing, spelled with different capitalization, or an array
+index may be out of range. Check `Assigned(Value)` before calling a method.
+A field containing JSON `null` is present and has `Value.IsNull = True`.
 
-## Why does SimpleJSON-FP use ARC (Automatic Reference Counting) and interfaces?
+## Why does my string have extra quotes?
 
-SimpleJSON-FP uses interfaces with ARC for JSON types to provide:
+`TJSON.Str('Atlas').ToString` produces `"Atlas"`, including JSON quotes.
+Use `AsString` to display the original text. When constructing JSON, pass
+plain text to `Add` and let the writer escape it once.
 
-- **Automatic memory management:** Objects are automatically freed when no longer referenced, reducing memory leaks and double-frees.
-- **Safety:** No need to remember to call `Free` or handle exceptions for cleanup—ARC handles it for you.
-- **Modern Pascal best practices:** Many modern Pascal libraries (including FPC's own JSON, XML, and database layers) use interfaces for memory safety and composability.
-- **Cleaner code:** You can return objects from functions, store them in variables, and pass them around without worrying about manual cleanup.
+## Why did changing one array change another?
 
-**Example:**
-```pascal
-var
-  Person, Address: IJSONObject;
-begin
-  Person := TJSON.Obj;
-  Person.Add('name', 'John Smith');
-  
-  Address := TJSON.Obj;
-  Address.Add('street', '123 Main St');
-  Person.Add('address', Address);
-  
-  // No need to call Free—memory is managed automatically
-end;
+An interface assignment shares the same value. The last reference keeps the
+value alive, even after its parent goes out of scope. Pascal releases the
+object when that last reference disappears. This is automatic reference
+counting. Keep links from parents to children only, since a cycle can keep
+both alive.
+
+For an independent copy of a serializable document, use
+`CopyOfProject := TJSON.Parse(Project.ToString).AsObject;`. This creates a
+string and parses it again, so it costs time and memory for large documents.
+The [class API](System.JSON-Compatibility.md) has a separate `Clone` method.
+
+## Why use a factory?
+
+`TJSON.Obj` is a factory method. It constructs an object and hands back
+an `IJSONObject`. The interface tells you what you can do with the result.
+The concrete class decides how to store it. Most programs only need
+`SimpleJSON` in their `uses` clause.
+
+## Why did a large ID change?
+
+`AsNumber` uses floating point. Two adjacent large integers can map to the
+same `Double`. To forward a parsed number unchanged, keep its `IJSONValue`
+and serialize it directly. For example, `TJSON.Parse('9007199254740993').ToString`
+keeps every digit. Prefer a JSON string if you control the ID format.
+
+## How does the parser work?
+
+Follow `{"tasks":["parse"]}` through the code. The scanner identifies a
+left brace, a quoted name, a colon and a left bracket. The reader checks
+where each token is legal. The selected API builds the containers.
+
+```mermaid
+flowchart TD
+    text["UTF-8 JSON"] --> scanner["Scanner · tokens and byte positions"]
+    scanner --> reader["Reader · grammar and depth"]
+    reader --> interfaces["SimpleJSON · interfaces"]
+    reader --> classes["System.JSON · classes"]
+    interfaces --> writer["ToString"]
+    classes --> format["ToJSON or Format"]
+    writer --> output["JSON text"]
+    format --> output
+    classDef common fill:#e1ecff,stroke:#3266a8,color:#17385e
+    classDef api fill:#d6f5ed,stroke:#087965,color:#073f35
+    class scanner,reader common
+    class interfaces,classes api
 ```
 
-**What if I want manual memory management?**
-TidyKit is designed for safety and ease of use. Manual memory management is error-prone and not recommended for most users. If you need explicit control, you can use the underlying classes directly, but this is advanced usage and not the default.
+| To understand… | Start here |
+| --- | --- |
+| Public types, factories and `TryParse` | [SimpleJSON.pas](../src/SimpleJSON.pas) |
+| Escapes, surrogate pairs and number syntax | [SimpleJSON.Scanner.pas](../src/SimpleJSON.Scanner.pas) |
+| Delimiters, recursion limits and interface construction | [SimpleJSON.Parser.pas](../src/SimpleJSON.Parser.pas) |
+| Ordered object keys and conversions | [SimpleJSON.Types.pas](../src/SimpleJSON.Types.pas) |
+| Quoting, numeric output and indentation | [SimpleJSON.Writer.pas](../src/SimpleJSON.Writer.pas) |
+| Class construction, ownership and paths | [System.JSON.pas](../src/System.JSON.pas) |
 
-## Performance: Automatic vs Manual Memory Management
+The two APIs share the scanner, grammar and routines for quoting strings and
+formatting doubles. Each builds its own tree so that class-based callers keep
+their pair order, duplicate names and ownership rules. `SimpleJSON.Factory`
+remains available as an alias for the public factory.
 
-### For Experienced: "Why use automatic when manual is more performant?"
+## Where should a regression test go?
 
-This is a valid concern. Here's why TidyKit made this trade-off:
-
-- **Correctness over raw performance:** Memory leaks and access violations are much harder to debug than slight performance hits.
-- **Real bottlenecks:** In most real-world applications, algorithm efficiency and I/O are bigger bottlenecks than ARC overhead.
-- **Cost vs. Benefit:** The performance cost is minimal for most use cases, while the safety benefit is substantial.
-- **Measured impact:** The overhead of reference counting varies by operation - from negligible for most use cases to more noticeable in tight loops with many temporary objects. This trade-off is generally acceptable for the safety benefits provided.
-- **Selective use:** TidyKit only uses ARC for complex objects where memory management errors are most likely to occur.
-
-If maximum performance is critical for your specific use case, you can:
-
-1. Minimize temporary object creation in tight loops
-2. Pre-allocate objects outside loops
-3. For advanced cases, access the underlying implementation classes directly (not recommended)
-
-### For New Users: "Why does SimpleJSON-FP require no manual freeing of objects?"
-
-SimpleJSON-FP uses interface-based ARC for memory management:
-
-1. **Interface-based ARC:** When you see an `I`-prefixed type (e.g., `IJSONObject`, `IJSONArray`, `IJSONValue`), you're using automatic reference counting. The object will be automatically freed when your variable goes out of scope or is assigned a different value.
-
-**Benefits for beginners:**
-
-- No need to remember to call `Free`
-- No chance of "double-free" errors
-- No memory leaks from forgotten `Free` calls
-- No try-finally blocks needed for cleanup
-- Safe to use in complex code paths
-
-```pascal
-// Safe, even if exceptions occur
-procedure ProcessData;
-var
-  Data: IJSONObject;
-begin
-  Data := TJSON.Parse(SomeInput);
-  // Use Data...
-  // No Free needed - cleanup happens automatically
-end;
-```
-
-## What is a Factory Method? How is it different from interfaces or static functions?
-
-A **Factory Method** is a design pattern where a static function (usually on a class) creates and returns an instance of an object, often as an interface. This pattern is used extensively in SimpleJSON-FP.
-
-- **Factory Method:**
-  - Static function (e.g., `TJSON.Obj`, `TJSON.Arr`, `TJSON.Parse`)
-  - Returns an interface (e.g., `IJSONObject`, `IJSONArray`, `IJSONValue`)
-  - Hides the concrete implementation from the user
-  - Ensures memory is managed automatically via ARC
-
-**Example:**
-
-```pascal
-var
-  Person: IJSONObject;
-  Skills: IJSONArray;
-begin
-  // Factory methods create the objects
-  Person := TJSON.Obj;
-  Person.Add('name', 'John Smith');
-
-  Skills := TJSON.Arr;
-  Skills.Add('Pascal');
-  Skills.Add('Python');
-  Person.Add('skills', Skills);
-end;
-```
-
-- **Interfaces:**
-  - Define a contract for what methods/properties an object must have
-  - Enable ARC when used as variable types
-  - Used for memory safety and abstraction
-
-- **Static Functions:**
-  - Functions that belong to a class but do not require an instance
-  - Used for utility operations (e.g., `TJSON.Parse`, `TJSON.PrettyPrint`)
-  - May or may not return objects/interfaces
-
-**Summary Table:**
-
-| Pattern           | Example Usage                | Memory Management | Purpose                        |
-|-------------------|-----------------------------|-------------------|--------------------------------|
-| Factory Method    | `TJSON.Obj`                 | ARC (interface)   | Create and return an object    |
-| Interface         | `IJSONObject`               | ARC               | Abstraction, memory safety     |
-| Static Function   | `TJSON.Parse(...)`          | ARC (interface)   | Parse and return JSON          |
-
-## Summary
-
-- SimpleJSON-FP uses ARC and interfaces for safety, modernity, and ease of use.
-- Factory methods are static functions that create and return interface-based objects, combining the best of both worlds.
-- All JSON objects use interface-based memory management - no manual `Free` calls needed.
-- This approach makes JSON handling safe and prevents memory leaks.
-
-If you have more questions, please open an issue or discussion on GitHub!
+Use [SimpleJSON.Test.pas](../tests/SimpleJSON.Test.pas) for interfaces and
+[System.JSON.Test.pas](../tests/System.JSON.Test.pas) for classes. If you
+change the grammar, exercise both entry points. For writing changes, check
+the exact JSON and parse it again to verify the value.
+[Run the suite](../README.md#run-the-tests).

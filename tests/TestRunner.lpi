@@ -98,10 +98,6 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
-        <Filename Value="testcase.pas"/>
-        <IsPartOfProject Value="True"/>
-      </Unit>
-      <Unit>
         <Filename Value="SimpleJSON.Test.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>

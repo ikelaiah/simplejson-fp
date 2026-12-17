@@ -57,6 +57,18 @@ type
     procedure Test40_FuzzBasic;
     procedure Test41_SingleZeroNumber;
     procedure Test42_ExtractValue;
+    procedure Test43_RejectIncompleteStrings;
+    procedure Test44_RejectUnpairedSurrogate;
+    procedure Test45_DecimalPointIsLocaleIndependent;
+    procedure Test46_PreserveExponentDigits;
+    procedure Test47_PreserveParsedNumberText;
+    procedure Test48_NestingBoundary;
+    procedure Test49_ErrorPosition;
+    procedure Test50_RejectOverflow;
+    procedure Test51_TryParseDiagnostic;
+    procedure Test52_PrettyPrintLayout;
+    procedure Test53_ObjectKeysAfterGrowth;
+    procedure Test54_NullRejectsConversions;
   end;
 
 implementation
@@ -1337,14 +1349,8 @@ begin
   Success := TJSON.TryParse(#0, Value);  // Null byte
   AssertFalse('Null byte should fail', Success);
   
-  // Note: Some edge cases may behave differently depending on implementation
-  // The key goal is no crashes, not specific pass/fail semantics
-  
-  Success := TJSON.TryParse('"\u', Value);  // Incomplete unicode
-  // Parser may accept incomplete sequences or reject them
-  
-  Success := TJSON.TryParse('"\u00', Value);  // Partial unicode
-  // Parser may accept partial sequences or reject them
+  AssertFalse('Incomplete escape', TJSON.TryParse('"\u', Value));
+  AssertFalse('Partial hex quad', TJSON.TryParse('"\u00', Value));
   
   Success := TJSON.TryParse('[[[[[', Value);  // Unclosed arrays
   AssertFalse('Unclosed arrays should fail', Success);
@@ -1405,6 +1411,180 @@ begin
   // Extract missing returns nil
   Val := ExtractValue(Obj, 'missing');
   AssertNull('Extracting missing key should return nil', Val);
+end;
+
+procedure TJSONTest.Test43_RejectIncompleteStrings;
+var
+  Value: IJSONValue;
+begin
+  AssertFalse(TJSON.TryParse('"unfinished', Value));
+  AssertFalse(TJSON.TryParse('"trailing\', Value));
+  AssertFalse(TJSON.TryParse('"escaped\"', Value));
+  AssertNull(Value);
+end;
+
+procedure TJSONTest.Test44_RejectUnpairedSurrogate;
+var
+  Value: IJSONValue;
+begin
+  AssertFalse(TJSON.TryParse('"\uDC00"', Value));
+  AssertFalse(TJSON.TryParse('"\uD800\u0041"', Value));
+end;
+
+procedure TJSONTest.Test45_DecimalPointIsLocaleIndependent;
+var
+  Saved: TFormatSettings;
+begin
+  Saved := DefaultFormatSettings;
+  try
+    DefaultFormatSettings.DecimalSeparator := ',';
+    DefaultFormatSettings.ThousandSeparator := '.';
+    AssertEquals(12.5, TJSON.Parse('12.5').AsNumber, 0);
+    AssertEquals('12.5', TJSON.Num(12.5).ToString);
+    AssertEquals(',', DefaultFormatSettings.DecimalSeparator);
+  finally
+    DefaultFormatSettings := Saved;
+  end;
+end;
+
+procedure TJSONTest.Test46_PreserveExponentDigits;
+  procedure CheckNumber(N: Double);
+  var
+    S: string;
+  begin
+    S := TJSON.Num(N).ToString;
+    AssertEquals(S, N, TJSON.Parse(S).AsNumber, 0);
+  end;
+begin
+  CheckNumber(1.5e20);
+  CheckNumber(-1.5e-20);
+  CheckNumber(1.2345678901234567);
+  CheckNumber(1.7976931348623157e308);
+end;
+
+procedure TJSONTest.Test47_PreserveParsedNumberText;
+begin
+  AssertEquals('[9007199254740993,1.2300,-0,2e+10]',
+    TJSON.Compact('[ 9007199254740993, 1.2300, -0, 2e+10 ]'));
+end;
+
+procedure TJSONTest.Test48_NestingBoundary;
+var
+  S: string;
+  Value: IJSONValue;
+begin
+  S := StringOfChar('[', 256) + '0' + StringOfChar(']', 256);
+  AssertTrue(TJSON.TryParse(S, Value));
+  AssertFalse(TJSON.TryParse('{"x":' + S + '}', Value));
+  AssertNull(Value);
+end;
+
+procedure TJSONTest.Test49_ErrorPosition;
+begin
+  try
+    TJSON.Parse('{"a": [1, ]}');
+    Fail('Expected a trailing comma error');
+  except
+    on E: EJSONException do
+      AssertEquals('Expected a JSON value at position 11', E.Message);
+  end;
+end;
+
+procedure TJSONTest.Test50_RejectOverflow;
+var
+  Value: IJSONValue;
+begin
+  AssertFalse(TJSON.TryParse('1e999', Value));
+  AssertNull(Value);
+end;
+
+procedure TJSONTest.Test51_TryParseDiagnostic;
+var
+  Value: IJSONValue;
+  Diagnostic: string;
+begin
+  Value := TJSON.Int(1);
+  AssertFalse(TJSON.TryParse('[1,]', Value, Diagnostic));
+  AssertNull(Value);
+  AssertEquals('Expected a JSON value at position 4', Diagnostic);
+  AssertTrue(TJSON.TryParse('null', Value, Diagnostic));
+  AssertTrue(Value.IsNull);
+  AssertEquals('', Diagnostic);
+end;
+
+procedure TJSONTest.Test52_PrettyPrintLayout;
+const
+  Compact = '{"a\"b":["x\ny",{},[],null],"ok":true}';
+  Pretty = '{' + LineEnding +
+           '  "a\"b": [' + LineEnding +
+           '    "x\ny",' + LineEnding +
+           '    {},' + LineEnding +
+           '    [],' + LineEnding +
+           '    null' + LineEnding +
+           '  ],' + LineEnding +
+           '  "ok": true' + LineEnding +
+           '}';
+begin
+  AssertEquals(Pretty, TJSON.PrettyPrint(Compact));
+  AssertEquals(Compact, TJSON.Compact(Pretty));
+end;
+
+procedure TJSONTest.Test53_ObjectKeysAfterGrowth;
+var
+  Obj: IJSONObject;
+  Prefix: string;
+  I: Integer;
+  Keys: TStringArray;
+begin
+  Obj := TJSON.Obj;
+  Obj.Add('', 'empty');
+  Obj.Add('key', 'lower');
+  Obj.Add('Key', 'upper');
+  Obj.Add('key'#0'tail', 'embedded zero');
+  Prefix := StringOfChar('x', 300);
+  for I := 0 to 255 do
+    Obj.Add(Prefix + IntToStr(I), I);
+
+  Obj.Remove('key');
+  Obj.Add('Key', 'updated');
+  Obj.Add('key', 'last');
+  Obj := TJSON.Parse(Obj.ToString).AsObject;
+  AssertEquals(260, Obj.Count);
+  AssertEquals('empty', Obj[''].AsString);
+  AssertEquals('updated', Obj['Key'].AsString);
+  AssertEquals('embedded zero', Obj['key'#0'tail'].AsString);
+  AssertEquals('last', Obj['key'].AsString);
+  Keys := Obj.Names;
+  AssertEquals('Key', Keys[1]);
+  AssertEquals('key', Keys[High(Keys)]);
+  for I := 0 to 255 do
+    AssertEquals(I, Obj[Prefix + IntToStr(I)].AsInteger);
+end;
+
+procedure TJSONTest.Test54_NullRejectsConversions;
+const
+  Targets: array[0..5] of string = ('string', 'number', 'integer', 'boolean', 'object', 'array');
+var
+  Value: IJSONValue;
+  I: Integer;
+begin
+  Value := TJSON.Null;
+  AssertTrue('Parsed and constructed null share an instance', Value = TJSON.Parse('null'));
+  for I := Low(Targets) to High(Targets) do
+    try
+      case I of
+        0: Value.GetAsString;
+        1: Value.GetAsNumber;
+        2: Value.GetAsInteger;
+        3: Value.GetAsBoolean;
+        4: Value.GetAsObject;
+        5: Value.GetAsArray;
+      end;
+      Fail('Expected a conversion error for ' + Targets[I]);
+    except
+      on E: EJSONException do
+        AssertEquals('Cannot convert this JSON value to ' + Targets[I], E.Message);
+    end;
 end;
 
 initialization

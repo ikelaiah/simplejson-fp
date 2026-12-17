@@ -1,370 +1,229 @@
-# SimpleJSON-FP Library
+# SimpleJSON user guide
 
-A user-friendly JSON library for Free Pascal with automatic reference counting (ARC) support. This library provides an intuitive API for working with JSON data while ensuring proper memory management through interfaces.
+[Run the first example](../README.md#run-it) · [Cheat sheet](cheat-sheet.md) · [System.JSON](System.JSON-Compatibility.md) · [FAQ](FAQ.md)
 
-> [!NOTE]
-> This library was extracted from [TidyKit-FP](https://github.com/ikelaiah/tidykit-fp). It contains only the JSON functionality from the original TidyKit library.
+This guide uses `{$mode objfpc}{$H+}` and `uses SimpleJSON;`. Start with the
+[17-line program](../examples/Basic/BasicExample.lpr) and keep it open as you read.
 
-## Features
+## Follow a value
 
-- Interface-based design for automatic memory management
-- Comprehensive JSON parsing and generation
-- Support for all JSON data types (objects, arrays, strings, numbers, booleans, null)
-- Pretty printing and compact output options
-- Full Unicode support with proper escape sequence handling
-- Error handling with descriptive messages
-- Easy-to-use factory methods
-- Compatible with Free Pascal 3.2.2
-- Thoroughly tested with 41 comprehensive test cases (including stress, fuzz, and RFC-compliance tests)
+Suppose you want the second task in this document.
 
-## Standards Conformance
-
-SimpleJSON-FP strictly adheres to the JSON standards defined in:
-- ECMA-404 (The JSON Data Interchange Syntax)
-- RFC 8259 (The JavaScript Object Notation (JSON) Data Interchange Format)
-
-### Number Format
-- No leading zeros (except for 0)
-- Decimal point must be followed by at least one digit
-- Scientific notation supported (e.g., 1.23e2, 1.23e-2)
-- No octal or hexadecimal notation
-- No special values (NaN, Infinity)
-- Proper handling of integer range limits
-- Proper handling of decimal points and trailing zeros
-
-### String Format
-- Double quotes required
-- Full escape sequence support:
-  - Control characters (\b, \f, \n, \r, \t)
-  - Unicode escapes (\uXXXX)
-  - Quotation mark (\")
-  - Reverse solidus (\\)
-  - Solidus (\/)
-- Proper handling of surrogate pairs for characters outside BMP
-- No unescaped control characters (0x00 through 0x1F)
-
-### Structural Characters
-- Objects: { }
-- Arrays: [ ]
-- Name separator: :
-- Value separator: ,
-- No trailing commas
-- No comments allowed
-
-### Unicode Support
-- Full UTF-16 support
-- Proper surrogate pair handling
-- \u escape sequence support for all Unicode characters
-- Validation of surrogate pairs
-- Proper encoding of control characters
-
-### Additional Features Beyond Standard
-- Property order preservation in objects (not required by standard)
-- Pretty printing with configurable indentation
-- Compact output option
-- Type-safe access through interfaces
-- Memory safety through ARC
-- Detailed error messages for parsing failures
-
-### Technical Implementation Details
-- Numbers stored as Double (64-bit) for maximum precision
-- Strict validation of number formats during parsing
-- Improved scanner diagnostics and error messages for malformed numbers (position information)
-- Singleton implementation for null values
-- Interface-based memory management
-- Lazy parsing of JSON strings
-- Ordered property storage using TDictionary and TList
-- Comprehensive error checking during parsing and type conversion
-
-## Installation
-
-To use SimpleJSON-FP in your project:
-
-1. Add the SimpleJSON-FP source directory to your project's search path
-2. Add the following unit to your uses clause:
-   ```pascal
-   uses
-     SimpleJSON;  // All JSON functionality
-   ```
-
-That's it! The SimpleJSON unit provides everything you need for working with JSON, including:
-- All JSON interfaces (IJSONValue, IJSONObject, IJSONArray)
-- The TJSON factory class for creating and parsing JSON
-- Exception handling through EJSONException
-
-## Quick Start
-
-### Creating JSON
-
-```pascal
-var
-  Person: IJSONObject;
-  Address: IJSONObject;
-  Hobbies: IJSONArray;
-begin
-  // Create a person object
-  Person := TJSON.Obj;
-  Person.Add('name', 'John Smith');
-  Person.Add('age', 30);
-  Person.Add('isActive', True);
-  
-  // Create and add an address object
-  Address := TJSON.Obj;
-  Address.Add('street', '123 Main St');
-  Address.Add('city', 'Springfield');
-  Address.Add('zipCode', '12345');
-  Person.Add('address', Address);
-  
-  // Create and add a hobbies array
-  Hobbies := TJSON.Arr;
-  Hobbies.Add('reading');
-  Hobbies.Add('cycling');
-  Hobbies.Add('swimming');
-  Person.Add('hobbies', Hobbies);
-  
-  // Convert to JSON string (pretty-printed)
-  WriteLn(Person.ToString(True));
-end;
+```json
+{"name":"Atlas","tasks":["parse","format"],"count":2}
 ```
 
-### Parsing JSON
-
-```pascal
-var
-  JSON: string;
-  Value: IJSONValue;
-  Person: IJSONObject;
-begin
-  JSON := '{"name":"Jane Doe","age":25,"skills":["Pascal","Python"]}';
-  
-  // Parse JSON string
-  Value := TJSON.Parse(JSON);
-  Person := Value.AsObject;
-  
-  // Access values
-  WriteLn('Name: ', Person['name'].AsString);
-  WriteLn('Age: ', Person['age'].AsInteger);
-  WriteLn('First Skill: ', Person['skills'].AsArray[0].AsString);
-end;
+```mermaid
+flowchart TD
+    root["Project · IJSONObject"]
+    root -->|name| name["Atlas · string"]
+    root -->|tasks| tasks["Tasks · IJSONArray"]
+    root -->|count| count["2 · number"]
+    tasks -->|0| first["parse · string"]
+    tasks -->|1| second["format · string"]
+    classDef selected fill:#d6f5ed,stroke:#087965,color:#073f35,stroke-width:2px
+    class root,tasks,second selected
 ```
 
-### Error Handling
+Read the expression from left to right. Each pair of brackets takes you one
+step down the tree.
+
+| Expression | What you have |
+| --- | --- |
+| `Project` | The root object |
+| `Project['tasks']` | An `IJSONValue` for the entire array |
+| `Project['tasks'].AsArray` | An `IJSONArray` with two elements |
+| `Project['tasks'].AsArray[1]` | The second element, still an `IJSONValue` |
+| `Project['tasks'].AsArray[1].AsString` | The Pascal string `format` |
+
+`AsString` gives you the contents of a JSON string. `ToString` gives you
+JSON text. For the second task, those results are `format` and `"format"`.
+
+## Read an unfamiliar document
+
+A parser can tell you whether the syntax is valid. Your application decides
+what a valid project looks like. This complete program checks both.
 
 ```pascal
+program FirstTask;
+
+{$mode objfpc}{$H+}
+
+uses
+  SimpleJSON;
+
+procedure ShowFirstTask(const Text: string);
 var
-  Success: Boolean;
-  Value: IJSONValue;
+  Root, Field: IJSONValue;
+  Tasks: IJSONArray;
+  Diagnostic: string;
 begin
-  // Using TryParse
-  Success := TJSON.TryParse('{invalid json}', Value);
-  if not Success then
-    WriteLn('Failed to parse JSON');
-    
-  // Using exception handling
-  try
-    Value := TJSON.Parse('[1,2,]'); // Trailing comma
-  except
-    on E: EJSONException do
-      WriteLn('Error: ', E.Message);
+  if not TJSON.TryParse(Text, Root, Diagnostic) then
+  begin
+    WriteLn(Diagnostic);
+    Exit;
+  end;
+  if not Root.IsObject then
+  begin
+    WriteLn('Expected a project object');
+    Exit;
+  end;
+
+  Field := Root.AsObject['tasks'];
+  if Field = nil then
+    WriteLn('No task list supplied')
+  else if Field.IsNull then
+    WriteLn('Tasks disabled')
+  else if not Field.IsArray then
+    WriteLn('Expected an array of tasks')
+  else
+  begin
+    Tasks := Field.AsArray;
+    if Tasks.Count = 0 then
+      WriteLn('Nothing scheduled')
+    else if Tasks[0].IsString then
+      WriteLn('First task = ', Tasks[0].AsString)
+    else
+      WriteLn('Expected a task name');
   end;
 end;
-```
 
-## API Reference
-
-### Factory Methods (TJSON)
-
-- `TJSON.Obj`: Create an empty JSON object
-- `TJSON.Arr`: Create an empty JSON array
-- `TJSON.Str(Value: string)`: Create a JSON string value
-- `TJSON.Num(Value: Double)`: Create a JSON number value
-- `TJSON.Int(Value: Integer)`: Create a JSON integer value
-- `TJSON.Bool(Value: Boolean)`: Create a JSON boolean value
-- `TJSON.Null`: Create a JSON null value
-- `TJSON.Parse(JSON: string)`: Parse a JSON string
-- `TJSON.TryParse(JSON: string; out Value: IJSONValue)`: Try to parse a JSON string
-- `TJSON.PrettyPrint(JSON: string)`: Format JSON with indentation
-- `TJSON.Compact(JSON: string)`: Format JSON without whitespace
-
-### IJSONValue Interface
-
-Base interface for all JSON values:
-
-```pascal
-IJSONValue = interface
-  function GetAsString: string;
-  function GetAsNumber: Double;
-  function GetAsInteger: Integer;
-  function GetAsBoolean: Boolean;
-  function GetAsObject: IJSONObject;
-  function GetAsArray: IJSONArray;
-  
-  function IsString: Boolean;
-  function IsNumber: Boolean;
-  function IsBoolean: Boolean;
-  function IsObject: Boolean;
-  function IsArray: Boolean;
-  function IsNull: Boolean;
-  
-  function ToString(Pretty: Boolean = False): string;
-  
-  property AsString: string read GetAsString;
-  property AsNumber: Double read GetAsNumber;
-  property AsInteger: Integer read GetAsInteger;
-  property AsBoolean: Boolean read GetAsBoolean;
-  property AsObject: IJSONObject read GetAsObject;
-  property AsArray: IJSONArray read GetAsArray;
-end;
-```
-
-### IJSONObject Interface
-
-Interface for JSON objects:
-
-```pascal
-IJSONObject = interface(IJSONValue)
-  function GetValue(const Name: string): IJSONValue;
-  procedure SetValue(const Name: string; Value: IJSONValue);
-  function GetCount: Integer;
-  function GetNames: TStringArray;
-  
-  procedure Add(const Name: string; Value: IJSONValue); overload;
-  procedure Add(const Name: string; const Value: string); overload;
-  procedure Add(const Name: string; Value: Integer); overload;
-  procedure Add(const Name: string; Value: Double); overload;
-  procedure Add(const Name: string; Value: Boolean); overload;
-  
-  procedure Remove(const Name: string);
-  function Contains(const Name: string): Boolean;
-  property Values[const Name: string]: IJSONValue read GetValue write SetValue; default;
-  property Count: Integer read GetCount;
-  property Names: TStringArray read GetNames;  // Returns keys in insertion order
-end;
-```
-
-#### ExtractValue (convenience)
-
-`ExtractValue(Obj: IJSONObject; const Name: string): IJSONValue` is a small helper that
-returns the value associated with `Name` and removes the key from `Obj`.
-Because values are returned as `IJSONValue` (interfaces), no manual freeing is
-required — the returned reference keeps the value alive.
-
-Example:
-
-```pascal
-var
-  Val: IJSONValue;
 begin
-  Val := ExtractValue(Obj, 'key'); // Obj no longer contains 'key'
-  if Assigned(Val) then
-    WriteLn(Val.AsString);
-end;
+  ShowFirstTask('{"tasks":["parse","format"]}');
+  ShowFirstTask('{}');
+  ShowFirstTask('{"tasks":null}');
+  ShowFirstTask('{"tasks":[]}');
+  ShowFirstTask('{"tasks":42}');
+  ShowFirstTask('[1,]');
+end.
 ```
 
-### IJSONArray Interface
+```text
+First task = parse
+No task list supplied
+Tasks disabled
+Nothing scheduled
+Expected an array of tasks
+Expected a JSON value at position 4
+```
 
-Interface for JSON arrays:
+### Pick an error-handling style
+
+| Call | Success | Invalid input |
+| --- | --- | --- |
+| `TJSON.Parse(Text)` | Returns an `IJSONValue` | Raises `EJSONException` |
+| `TJSON.TryParse(Text, Root)` | `True` and a value | `False` and `Root = nil` |
+| `TJSON.TryParse(Text, Root, Diagnostic)` | Also clears `Diagnostic` | Also returns the error message |
+
+Positions start at **1** and count **bytes**. For `[1,]` the fourth byte is
+`]`. The comma tells the reader to expect another value. Remove the comma
+or supply the next value. With UTF-8 text a displayed character can occupy
+several bytes.
+
+### Check the value before converting
+
+Check `Assigned(Value)` first if the key or index might be absent. Calling
+a method on `nil` can cause an access violation.
+
+| JSON | Check | Read as |
+| --- | --- | --- |
+| `"Atlas"` | `IsString` | `AsString` |
+| `2` or `2.5` | `IsNumber` | `AsNumber` returns a `Double` |
+| `true` or `false` | `IsBoolean` | `AsBoolean` |
+| `{"name":"Atlas"}` | `IsObject` | `AsObject` |
+| `["parse"]` | `IsArray` | `AsArray` |
+| `null` | `IsNull` | Handle explicitly |
+
+`AsInteger` checks that the stored number is whole and in the Pascal
+`Integer` range. Fractional or out-of-range values raise `EJSONException`.
+The same exception signals a mismatched accessor such as `AsString` on a
+boolean. `TryParse` covers parsing only.
+
+## Build and edit
+
+Here is the same project built from scratch. The program prints one compact
+document, moves the task list into another object and prints that object.
 
 ```pascal
-IJSONArray = interface(IJSONValue)
-  function GetItem(Index: Integer): IJSONValue;
-  procedure SetItem(Index: Integer; Value: IJSONValue);
-  function GetCount: Integer;
-  
-  procedure Add(Value: IJSONValue); overload;
-  procedure Add(const Value: string); overload;
-  procedure Add(Value: Integer); overload;
-  procedure Add(Value: Double); overload;
-  procedure Add(Value: Boolean); overload;
-  
-  procedure Delete(Index: Integer);
-  procedure Clear;
-  
-  property Items[Index: Integer]: IJSONValue read GetItem write SetItem; default;
-  property Count: Integer read GetCount;
-end;
+program MoveTasks;
+
+{$mode objfpc}{$H+}
+
+uses
+  SimpleJSON;
+
+var
+  Project, Queue: IJSONObject;
+  Tasks: IJSONArray;
+  Pending: IJSONValue;
+begin
+  Project := TJSON.Obj;
+  Project.Add('name', 'Atlas');
+  Tasks := TJSON.Arr;
+  Tasks.Add('parse');
+  Tasks.Add('format');
+  Project.Add('tasks', Tasks);
+  Project.Add('count', Tasks.Count);
+  WriteLn(Project.ToString);
+
+  Queue := TJSON.Obj;
+  Pending := ExtractValue(Project, 'tasks');
+  if Assigned(Pending) then
+    Queue.Add('pending', Pending);
+  Project.Remove('count');
+  WriteLn(Queue.ToString);
+end.
 ```
 
-## Test Cases
+```json
+{"name":"Atlas","tasks":["parse","format"],"count":2}
+```
 
-The library includes 41 comprehensive test cases that verify its functionality:
+```json
+{"pending":["parse","format"]}
+```
 
-1. Test01_CreateEmptyObject: Creating and verifying empty JSON objects
-2. Test02_CreateEmptyArray: Creating and verifying empty JSON arrays
-3. Test03_CreateString: String value creation and verification
-4. Test04_CreateNumber: Numeric value handling
-5. Test05_CreateBoolean: Boolean value handling
-6. Test06_CreateNull: Null value handling
-7. Test07_ObjectAddAndGet: Object property manipulation
-8. Test08_ArrayAddAndGet: Array element manipulation
-9. Test09_ParseSimpleObject: Basic object parsing
-10. Test10_ParseSimpleArray: Basic array parsing
-11. Test11_ParseComplexObject: Nested object parsing
-12. Test12_ParseComplexArray: Nested array parsing
-13. Test13_ParseInvalidJSON: Error handling for invalid JSON
-14. Test14_PrettyPrint: JSON formatting with indentation
-15. Test15_Compact: JSON compression
-16. Test16_UnicodeString: Unicode character handling
-17. Test17_EscapeSequences: Special character escape sequences
-18. Test18_StrictNumberFormat: Strict JSON number format compliance
-19. Test19_IntFactory: Integer factory method behavior
-20. Test20_TryParseSuccess: `TryParse` success cases for all types
-21. Test21_PropertyNameEscaping: Property names with special characters roundtrip
-22. Test22_ObjectContainsAndModify: Object contains, set and nil handling
-23. Test23_ArrayModification: Array set, clear and roundtrip behavior
-24. Test24_KeyOrderPreservation: Object key insertion order preservation
-25. Test25_SurrogatePairs: Surrogate pair and emoji handling
-26. Test26_InvalidPlusSign: Ensures leading `+` is rejected in numbers
-27. Test27_LeadingPlusExponent: Ensures `1e+10` is accepted (plus in exponent valid)
-28. Test28_SingleQuoteString: Verifies single quoted strings are rejected
-29. Test29_TrailingGarbage: Verifies trailing content after JSON text is rejected
-30. Test30_BOMHandling: Tests UTF-8 BOM handling (accept/reject)
-31. Test31_RejectComments: Ensures comments are rejected (strict RFC parsing)
-32. Test32_MaxNestingDepth: Deep nesting stress tests
-33. Test33_LongString: Very long string roundtrip including special characters
-34. Test34_LargeArray: Large arrays and diagnostics on failure
-35. Test35_RoundtripWriterParser: Writer+Parser roundtrip consistency (compact & pretty)
-36. Test36_DuplicateKeys: Handling of duplicate keys (last-in-wins semantics)
-37. Test37_SolidusEscape: Solidus escape behavior (\/ vs /)
-38. Test38_UnicodeHexCase: Unicode hex case-insensitivity \u00ff == \u00FF
-39. Test39_BigExponents: Large/small exponent parsing and roundtrip validation
-40. Test40_FuzzBasic: Fuzz testing to validate no crashes on malformed input
-41. Test41_SingleZeroNumber: Scanning and parsing single '0' token, including arrays/objects
-   - Validates correct number formats (integers, decimals, scientific notation)
-   - Verifies rejection of invalid formats (leading zeros, trailing decimals)
-   - Tests number range and precision handling
+**Object keys** are case-sensitive. `Add` replaces an existing value in
+place. When parsing duplicate names the last value wins and the first
+position is retained. `Names` gives a snapshot in insertion order.
 
-## Best Practices
+**Arrays** start at zero. `Add` appends, indexed assignment replaces,
+`Delete` shifts later items down and `Clear` empties the array. Out-of-range
+reads return `nil`. Out-of-range writes and deletions have no effect.
 
-1. **Use Interface References**: Always use interface types (IJSONValue, IJSONObject, IJSONArray) instead of concrete classes to ensure proper memory management.
+**Removal** drops the container's reference. `ExtractValue` also returns the
+removed value, or `nil` if absent. A retained interface keeps a child alive.
+Assigning `nil` to an existing slot stores JSON `null`. Use `Remove` or
+`Delete` to remove it.
 
-2. **Error Handling**: Use TryParse when you want to handle parsing errors gracefully, or wrap Parse calls in try-except blocks.
+## Choose an output format
 
-3. **Type Checking**: Always check value types before conversion:
-   ```pascal
-   if Value.IsObject then
-     // Use Value.AsObject
-   else if Value.IsArray then
-     // Use Value.AsArray
-   ```
+| Starting point | Compact | Indented |
+| --- | --- | --- |
+| A value in memory | `Value.ToString` | `Value.ToString(True)` |
+| A JSON string | `TJSON.Compact(Text)` | `TJSON.PrettyPrint(Text)` |
 
-4. **Memory Management**: Let the interface references handle memory management. Don't try to manually free JSON values.
+Indented output uses two spaces per level and the platform line ending.
+Empty objects and arrays stay on one line. The text helpers parse the
+document first, so duplicate names collapse and string escapes may change.
+For file I/O, see `WorkWithFiles` in the [advanced example](../examples/Advanced/AdvancedExample.lpr).
 
-5. **String Formatting**: Use ToString(True) for human-readable output and ToString(False) for compact storage.
+## Know the limits
 
-## Examples
+- **Input** must contain one JSON value. Remove any byte order mark first.
+  Comments, trailing commas and unquoted keys are rejected.
+- **Encoding** uses UTF-8 bytes. The scanner decodes `\uXXXX` escapes and
+  surrogate pairs and rejects unpaired surrogates. It does not validate
+  every byte of unescaped input as UTF-8.
+- **Numbers** use a decimal point regardless of the machine's locale.
+  Parsed numbers keep their original spelling for output, including `1.2300`
+  and `9007199254740993`. Arithmetic through `AsNumber` uses `Double` and
+  can round. Use strings for identifiers that must remain exact. Non-finite
+  values and overflowing input are rejected.
+- **Size** depends on available memory. Parsing builds the entire tree and
+  accepts up to 256 nested arrays or objects, counting the root container.
+- **Lifetime** depends on reference counting. Keep the tree acyclic.
+  Adding an object to itself can leak memory and cause infinite recursion
+  during serialization.
 
-See the `examples/json_example.pas` file for a complete working example that demonstrates:
-- Creating JSON objects and arrays
-- Parsing JSON strings
-- Modifying JSON data
-- Error handling
-- Pretty printing and compact output
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request on the [SimpleJSON-FP repository](https://github.com/ikelaiah/simplejson-fp).
-
-## License
-
-This library is licensed under the MIT License - see the LICENSE file for details. 
+[Back to the README](../README.md) · [Look up an operation](cheat-sheet.md) · [Follow the implementation](FAQ.md#how-does-the-parser-work)

@@ -5,7 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
--## [1.1.0] - 2025-12-16
+## [Unreleased]
+
+### Added
+
+- `TJSON.TryParse(Text, Value, Diagnostic)` returns a message on failure and clears it on success. The two-argument call still works.
+- `System.JSON` supports paths such as `users[0].name` and `rows[0][1]`. Typed object getters prefer an exact key before trying a path.
+- The guides include runnable programs, expected output and diagrams of the value tree, parser and ownership rules.
+
+### Changed
+
+- SimpleJSON now uses Free Pascal's `ghashmap` unit from `fcl-stl` for object lookups. This avoids the FPC 3.2.2 generic dictionary warnings while retaining insertion order.
+- Both APIs use one scanner and grammar. Parse errors report one-based byte positions. The parser accepts up to 256 nested containers.
+- SimpleJSON preserves parsed number text when writing, including trailing fractional zeros and large integer digits. Numeric access still uses `Double`.
+- The examples finish without waiting for keyboard input. The basic example writes only JSON.
+
+### Fixed
+
+- Preserve exponent digits when formatting doubles and read decimals independently of the system locale.
+- Reject incomplete strings, invalid escapes and unpaired surrogates. Decode escaped characters as UTF-8 in both APIs.
+- Reject malformed number text and non-finite doubles in `System.JSON`. Release the parsed root when trailing input invalidates a document.
+- Use a temporary file in the advanced example to protect an existing `config.json`.
+
+## [1.1.0] - 2025-12-16
 
 ### Added
 

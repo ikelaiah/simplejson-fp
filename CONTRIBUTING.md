@@ -84,6 +84,20 @@ Fixes #123
 
 ### Testing
 
+From the repository root, use `fpc -B -Sew -Fusrc -FEtests tests/TestRunner.lpr`
+to rebuild with warnings treated as errors. Add `-O3` to check optimized
+code as well. [Run the full suite](README.md#run-the-tests) after each build.
+
+On Windows, Lazarus may probe both Win64 and Win32 even for a Win64 build.
+If it reports `cannot find real compiler` for `-Pi386 -Twin32` and both
+compilers are installed, add the folder containing `ppc386.exe` to the
+current PowerShell session before running `lazbuild`. For example, with
+Lazarus installed in `C:\lazarus`, use the following command.
+
+```powershell
+$env:Path += ';C:\lazarus\fpc\3.2.2\bin\i386-win32'
+```
+
 - Add unit tests for new functionality
 - Ensure all tests pass before submitting PR
 - Test on Windows (minimum requirement)
@@ -144,4 +158,4 @@ Contributors will be recognized in:
 
 ## 📄 License
 
-By contributing, you agree that your contributions will be licensed under the MIT License. 
+By contributing, you agree that your contributions will be licensed under the MIT License.

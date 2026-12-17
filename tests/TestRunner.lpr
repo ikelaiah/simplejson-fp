@@ -3,27 +3,17 @@ program TestRunner;
 {$mode objfpc}{$H+}{$J-}
 
 uses
-  Classes
-  , consoletestrunner
-  , SimpleJSON.Test
-  , System.JSON.Test;  // Delphi System.JSON compatibility tests
-
-type
-
-  { TMyTestRunner }
-
-  TMyTestRunner = class(TTestRunner)
-  protected
-  // override the protected methods of TTestRunner to customize its behavior
-  end;
+  consoletestrunner, SimpleJSON.Test, System.JSON.Test;
 
 var
-  Application: TMyTestRunner;
-
+  Application: TTestRunner;
 begin
-  Application := TMyTestRunner.Create(nil);
-  Application.Initialize;
-  Application.Title := 'FPCUnit Console test runner';
-  Application.Run;
-  Application.Free;
+  Application := TTestRunner.Create(nil);
+  try
+    Application.Initialize;
+    Application.Title := 'SimpleJSON-FP tests';
+    Application.Run;
+  finally
+    Application.Free;
+  end;
 end.

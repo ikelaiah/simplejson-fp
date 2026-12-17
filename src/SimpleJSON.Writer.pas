@@ -28,34 +28,60 @@ type
     function Write(Value: IJSONValue): string;
   end;
 
+function QuoteJSONString(const S: string): string;
+function JSONFormatSettings: TFormatSettings;
+function FormatJSONNumber(Value: Double): string;
+
 implementation
 
-// Helper function to escape JSON strings 
-function EscapeJSONString(const S: string): string;
+function JSONFormatSettings: TFormatSettings;
+begin
+  Result := DefaultFormatSettings;
+  Result.DecimalSeparator := '.';
+  Result.ThousandSeparator := #0;
+end;
+
+function FormatJSONNumber(Value: Double): string;
 var
-  I: Integer;
-  C: Char;
+  Settings: TFormatSettings;
+  Parsed: Double;
+begin
+  Settings := JSONFormatSettings;
+  Result := FloatToStr(Value, Settings);
+  // Keep short decimals readable. Use more digits if they are needed to
+  // recover the original Double. Never trim zeros from the exponent.
+  if not TryStrToFloat(Result, Parsed, Settings) or (Parsed <> Value) then
+  begin
+    Str(Value, Result);
+    Result := TrimLeft(Result);
+  end;
+end;
+
+function QuoteJSONString(const S: string): string;
+var
+  I, Start: SizeInt;
+  Escaped: string;
 begin
   Result := '"';
+  Start := 1;
   for I := 1 to Length(S) do
   begin
-    C := S[I];
-    case C of
-      #8:  Result := Result + '\b';
-      #9:  Result := Result + '\t';
-      #10: Result := Result + '\n';
-      #12: Result := Result + '\f';
-      #13: Result := Result + '\r';
-      '"': Result := Result + '\"';
-      '\': Result := Result + '\\';
-      else
-        if Ord(C) < 32 then
-          Result := Result + Format('\u%.4x', [Ord(C)])
-        else
-          Result := Result + C;
+    case S[I] of
+      #8:  Escaped := '\b';
+      #9:  Escaped := '\t';
+      #10: Escaped := '\n';
+      #12: Escaped := '\f';
+      #13: Escaped := '\r';
+      '"': Escaped := '\"';
+      '\': Escaped := '\\';
+      #0..#7, #11, #14..#31: Escaped := '\u' + IntToHex(Ord(S[I]), 4);
+    else
+      Continue;
     end;
+    Result := Result + Copy(S, Start, I - Start) + Escaped;
+    Start := I + 1;
   end;
-  Result := Result + '"';
+  Result := Result + Copy(S, Start, Length(S) - Start + 1) + '"';
 end;
 
 constructor TJSONWriter.Create(ACompact: Boolean; const AIndentChars: string);
@@ -125,7 +151,7 @@ begin
     WriteIndent;
     
     // Write property name (with proper escaping)
-    WriteString(EscapeJSONString(Names[I]) + ':');
+    WriteString(QuoteJSONString(Names[I]) + ':');
     if not FCompact then
       WriteString(' ');
       
@@ -179,4 +205,4 @@ begin
   Result := FStringBuilder.ToString;
 end;
 
-end. 
+end.

@@ -5,7 +5,7 @@ unit SimpleJSON.Types;
 interface
 
 uses
-  Classes, SysUtils, SimpleJSON, Generics.Collections, Math;
+  Classes, SysUtils, SimpleJSON, Generics.Collections, ghashmap, Math;
  
 type
   // Base JSON value class 
@@ -25,15 +25,19 @@ type
     function IsArray: Boolean; virtual;
     function IsNull: Boolean; virtual;
     
-    function ToString(Pretty: Boolean = False): string; virtual;
+    function ToString(Pretty: Boolean = False): string; reintroduce; virtual;
   end;
 
   // JSON object implementation 
   TJSONObject = class(TJSONValue, IJSONObject)
+  private type
+    TKeyHash = class
+      class function Hash(const Key: string; BucketCount: SizeUInt): SizeUInt; static;
+    end;
+    TValueMap = specialize THashMap<string, IJSONValue, TKeyHash>;
   private
-    FItems: specialize TDictionary<string, IJSONValue>;
+    FItems: TValueMap;
     FKeys: specialize TList<string>;  // To maintain insertion order
-    procedure ClearItems;
   public
     constructor Create;
     destructor Destroy; override;
@@ -92,9 +96,11 @@ type
   TJSONNumber = class(TJSONValue)
   private
     FValue: Double;
+    FSourceText: string;
     class function IsValidJSONNumber(const Value: Double): Boolean; static;
   public
     constructor Create(AValue: Double);
+    class function FromToken(const Text: string; Position: SizeInt): IJSONValue; static;
     function GetAsNumber: Double; override;
     function GetAsInteger: Integer; override;
     function IsNumber: Boolean; override;
@@ -116,7 +122,6 @@ type
   TJSONNull = class(TJSONValue)
   private
     class var FInstance: TJSONNull;
-    constructor Create;
   public
     class function Instance: TJSONNull;
     function IsNull: Boolean; override;
@@ -126,37 +131,44 @@ type
 implementation
 
 uses
-  SimpleJSON.Writer;
+  Generics.Hashes, SimpleJSON.Writer;
 
 // TJSONValue implementation 
 
+// FPC 3.2.2 expects an initialized result even when the only exit is a raise.
 function TJSONValue.GetAsString: string;
 begin
+  Result := '';
   raise EJSONException.Create('Cannot convert this JSON value to string');
 end;
 
 function TJSONValue.GetAsNumber: Double;
 begin
+  Result := 0;
   raise EJSONException.Create('Cannot convert this JSON value to number');
 end;
 
 function TJSONValue.GetAsInteger: Integer;
 begin
+  Result := 0;
   raise EJSONException.Create('Cannot convert this JSON value to integer');
 end;
 
 function TJSONValue.GetAsBoolean: Boolean;
 begin
+  Result := False;
   raise EJSONException.Create('Cannot convert this JSON value to boolean');
 end;
 
 function TJSONValue.GetAsObject: IJSONObject;
 begin
+  Result := nil;
   raise EJSONException.Create('Cannot convert this JSON value to object');
 end;
 
 function TJSONValue.GetAsArray: IJSONArray;
 begin
+  Result := nil;
   raise EJSONException.Create('Cannot convert this JSON value to array');
 end;
 
@@ -197,26 +209,21 @@ end;
 
 // TJSONObject implementation 
 
-procedure TJSONObject.ClearItems;
+class function TJSONObject.TKeyHash.Hash(const Key: string; BucketCount: SizeUInt): SizeUInt;
 begin
-  if Assigned(FItems) then
-  begin
-    FItems.Clear;  // TDictionary will handle interface cleanup
-    if Assigned(FKeys) then
-      FKeys.Clear;
-  end;
+  // JSON keys may contain embedded zero bytes. Hash the entire string.
+  Result := HashLittle(Pointer(Key), Length(Key), 0) mod BucketCount;
 end;
 
 constructor TJSONObject.Create;
 begin
   inherited Create;
-  FItems := specialize TDictionary<string, IJSONValue>.Create;
+  FItems := TValueMap.Create;
   FKeys := specialize TList<string>.Create;
 end;
 
 destructor TJSONObject.Destroy;
 begin
-  ClearItems;
   FreeAndNil(FItems);
   FreeAndNil(FKeys);
   inherited Destroy;
@@ -224,8 +231,7 @@ end;
 
 function TJSONObject.GetValue(const Name: string): IJSONValue;
 begin
-  if not FItems.TryGetValue(Name, Result) then
-    Result := nil;
+  Result := FItems[Name];
 end;
 
 procedure TJSONObject.SetValue(const Name: string; Value: IJSONValue);
@@ -233,21 +239,21 @@ begin
   if Value = nil then
     Value := TJSONNull.Instance;
     
-  if not FItems.ContainsKey(Name) then
+  FItems[Name] := Value;
+  if FItems.Size > SizeUInt(FKeys.Count) then
     FKeys.Add(Name);
-    
-  FItems.AddOrSetValue(Name, Value);
 end;
 
 function TJSONObject.GetCount: Integer;
 begin
-  Result := FItems.Count;
+  Result := FKeys.Count;
 end;
 
 function TJSONObject.GetNames: TStringArray;
 var
   I: Integer;
 begin
+  Result := nil;
   SetLength(Result, FKeys.Count);
   for I := 0 to FKeys.Count - 1 do
     Result[I] := FKeys[I];
@@ -280,16 +286,14 @@ end;
 
 procedure TJSONObject.Remove(const Name: string);
 begin
-  if FItems.ContainsKey(Name) then
-  begin
-    FItems.Remove(Name);
+  FItems.Delete(Name);
+  if FItems.Size < SizeUInt(FKeys.Count) then
     FKeys.Remove(Name);
-  end;
 end;
 
 function TJSONObject.Contains(const Name: string): Boolean;
 begin
-  Result := FItems.ContainsKey(Name);
+  Result := FItems.Contains(Name);
 end;
 
 function TJSONObject.IsObject: Boolean;
@@ -315,12 +319,8 @@ begin
 end;
 
 function TJSONObject.GetOrderedKeys: TStringArray;
-var
-  I: Integer;
 begin
-  SetLength(Result, FKeys.Count);
-  for I := 0 to FKeys.Count - 1 do
-    Result[I] := FKeys[I];
+  Result := GetNames;
 end;
 
 // TJSONArray implementation 
@@ -445,41 +445,14 @@ begin
 end;
 
 function TJSONString.ToString(Pretty: Boolean): string;
-var
-  I: Integer;
-  C: Char;
-  S: string;
 begin
-  S := '';
-  for I := 1 to Length(FValue) do
-  begin
-    C := FValue[I];
-    case C of
-      #8:  S := S + '\b';
-      #9:  S := S + '\t';
-      #10: S := S + '\n';
-      #12: S := S + '\f';
-      #13: S := S + '\r';
-      '"': S := S + '\"';
-      '\': S := S + '\\';
-      else
-        if Ord(C) < 32 then
-          S := S + Format('\u%.4x', [Ord(C)])
-        else
-          S := S + C;
-    end;
-  end;
-  Result := '"' + S + '"';
+  Result := QuoteJSONString(FValue);
 end;
 
-// TJSONNumber 
+// TJSONNumber
 
 class function TJSONNumber.IsValidJSONNumber(const Value: Double): Boolean;
 begin
-  (* According to JSON standard:
-   - Must be finite (no NaN or Infinity)
-   - Must not be octal or hexadecimal
-   - Must not have leading zeros *)
   Result := not (IsNan(Value) or IsInfinite(Value));
 end;
 
@@ -489,6 +462,27 @@ begin
   if not IsValidJSONNumber(AValue) then
     raise EJSONException.Create('Invalid JSON number: must be finite (no NaN or Infinity)');
   FValue := AValue;
+end;
+
+class function TJSONNumber.FromToken(const Text: string; Position: SizeInt): IJSONValue;
+var
+  Number: TJSONNumber;
+  Value: Double;
+  Valid: Boolean;
+begin
+  try
+    Valid := TryStrToFloat(Text, Value, JSONFormatSettings) and IsValidJSONNumber(Value);
+  except
+    on E: EMathError do
+      Valid := False;
+  end;
+  if not Valid then
+    raise EJSONException.CreateFmt('Number outside Double range at position %d', [Position]);
+
+  Number := TJSONNumber.Create(Value);
+  Result := Number;
+  // Formatting a document must preserve digits beyond Double precision.
+  Number.FSourceText := Text;
 end;
 
 function TJSONNumber.GetAsNumber: Double;
@@ -510,36 +504,11 @@ begin
   Result := True;
 end;
 
-function TJSONNumber.ToString(Pretty: Boolean = False): string;
-var
-  S: string;
-  JSONFormat: TFormatSettings;
+function TJSONNumber.ToString(Pretty: Boolean): string;
 begin
-  (* Format number according to JSON standard:
-   - No special values (NaN, Infinity)
-   - Use period as decimal separator
-   - No trailing decimal point
-   - No leading zeros
-   - No plus sign
-   - Scientific notation for very large/small numbers *)
-  
-  // Use locale-independent formatting with period as decimal separator
-  JSONFormat := DefaultFormatSettings;
-  JSONFormat.DecimalSeparator := '.';
-  JSONFormat.ThousandSeparator := #0;
-  
-  S := FloatToStr(FValue, JSONFormat);
-  
-  // Remove trailing zeros after decimal point
-  if (Pos('.', S) > 0) then
-  begin
-    while (Length(S) > 0) and (S[Length(S)] = '0') do
-      SetLength(S, Length(S) - 1);
-    if (Length(S) > 0) and (S[Length(S)] = '.') then
-      SetLength(S, Length(S) - 1);
-  end;
-  
-  Result := S;
+  if FSourceText <> '' then
+    Exit(FSourceText);
+  Result := FormatJSONNumber(FValue);
 end;
 
 // TJSONBoolean 
@@ -570,19 +539,8 @@ end;
 
 // TJSONNull 
 
-constructor TJSONNull.Create;
-begin
-  inherited Create;
-end;
-
 class function TJSONNull.Instance: TJSONNull;
 begin
-  if FInstance = nil then
-  begin
-    FInstance := TJSONNull.Create;
-    // Prevent automatic cleanup of the singleton
-    FInstance._AddRef;
-  end;
   Result := FInstance;
 end;
 
@@ -597,14 +555,11 @@ begin
 end;
 
 initialization
-  TJSONNull.FInstance := nil;
+  // Take one reference before any worker can request the shared null value.
+  TJSONNull.FInstance := TJSONNull.Create;
+  TJSONNull.FInstance._AddRef;
 
 finalization
-  if Assigned(TJSONNull.FInstance) then
-  begin
-    // Release the extra reference we added
-    TJSONNull.FInstance._Release;
-    TJSONNull.FInstance := nil;
-  end;
+  TJSONNull.FInstance._Release;
 
-end. 
+end.

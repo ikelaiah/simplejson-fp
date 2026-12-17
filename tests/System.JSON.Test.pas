@@ -11,6 +11,8 @@ uses
 type
   { Test suite for System.JSON Delphi compatibility layer }
   TSystemJSONTest = class(TTestCase)
+  private
+    procedure CheckRejected(const Source: string);
   published
     // Basic parsing tests (like Delphi examples)
     procedure Test01_ParseSimpleObject;
@@ -20,6 +22,11 @@ type
     procedure Test05_ParseWithUseBool;
     procedure Test06_ParseWithRaiseException;
     procedure Test07_ParseFromBytes;
+    procedure Test08_RejectMalformedNumbers;
+    procedure Test09_RejectMalformedStrings;
+    procedure Test_ParseUnicodeEscapes;
+    procedure Test_RejectTrailingData;
+    procedure Test_PreserveInt64AndBoolClass;
     
     // Object creation tests
     procedure Test10_CreateEmptyObject;
@@ -64,6 +71,8 @@ type
     procedure Test52_Format;
     procedure Test53_ToBytes;
     procedure Test54_EstimatedByteSize;
+    procedure Test55_PreserveExponentZeros;
+    procedure Test56_RejectNonFiniteNumbers;
     
     // TJSONPair tests
     procedure Test60_PairCreate;
@@ -92,6 +101,8 @@ type
     procedure Test90_FindValueSimple;
     procedure Test91_FindValueNested;
     procedure Test92_FindValueMissing;
+    procedure Test93_ArrayPaths;
+    procedure Test94_RejectInvalidNumberText;
     
     // RemovePair tests
     procedure Test95_RemovePair;
@@ -105,6 +116,9 @@ type
   end;
 
 implementation
+
+uses
+  Math;
 
 { Basic parsing tests }
 
@@ -222,6 +236,82 @@ begin
   try
     AssertNotNull('Should parse from bytes', Value);
     AssertTrue('Should be object', Value is TJSONObject);
+  finally
+    Value.Free;
+  end;
+end;
+
+procedure TSystemJSONTest.CheckRejected(const Source: string);
+var
+  Value: TJSONValue;
+begin
+  Value := TJSONValue.ParseJSONValue(Source, True, False);
+  try
+    AssertNull('RaiseExc=False should return nil for ' + Source, Value);
+  finally
+    Value.Free;
+  end;
+
+  try
+    TJSONValue.ParseJSONValue(Source).Free;
+    Fail('Expected EJSONParseException for ' + Source);
+  except
+    on E: EJSONParseException do
+      AssertTrue('Expected a diagnostic', E.Message <> '');
+  end;
+end;
+
+procedure TSystemJSONTest.Test08_RejectMalformedNumbers;
+begin
+  CheckRejected('01');
+  CheckRejected('-');
+  CheckRejected('[-.5]');
+  CheckRejected('1.');
+  CheckRejected('1e');
+  CheckRejected('{"n":1E+}');
+end;
+
+procedure TSystemJSONTest.Test09_RejectMalformedStrings;
+begin
+  CheckRejected('"\u12XZ"');
+  CheckRejected('"\uDC00"');
+  CheckRejected('"\uD800\u0041"');
+  CheckRejected('"raw'#10'newline"');
+  CheckRejected('{"bad\q":null}');
+  CheckRejected('"unfinished');
+end;
+
+procedure TSystemJSONTest.Test_ParseUnicodeEscapes;
+var
+  Value: TJSONValue;
+begin
+  Value := TJSONValue.ParseJSONValue('{"\u20AC":"\uD83D\uDE00"}');
+  try
+    AssertEquals('Decode keys and values as UTF-8',
+      '{"'#$E2#$82#$AC'":"'#$F0#$9F#$98#$80'"}', Value.ToJSON);
+    AssertEquals(Length(Value.ToJSON), Length(Value.ToBytes));
+  finally
+    Value.Free;
+  end;
+end;
+
+procedure TSystemJSONTest.Test_RejectTrailingData;
+begin
+  CheckRejected('{"a":[1]} null');
+  CheckRejected('true false');
+  CheckRejected(StringOfChar('[', 257) + '0' + StringOfChar(']', 257));
+end;
+
+procedure TSystemJSONTest.Test_PreserveInt64AndBoolClass;
+var
+  Value: TJSONValue;
+begin
+  Value := TJSONValue.ParseJSONValue('[9223372036854775807,false]', False);
+  try
+    AssertEquals('Keep all integer digits', High(Int64),
+      TJSONNumber(TJSONArray(Value)[0]).AsInt64);
+    AssertTrue('UseBool=False applies inside arrays',
+      TJSONArray(Value)[1].ClassType = TJSONBool);
   finally
     Value.Free;
   end;
@@ -717,7 +807,7 @@ begin
     Obj.AddPair('test', 'value');
     Bytes := Obj.ToBytes;
     AssertTrue('Should have bytes', Length(Bytes) > 0);
-    AssertEquals('Bytes should match JSON', Obj.ToJSON, TEncoding.UTF8.GetString(Bytes));
+    AssertEquals('Bytes should match JSON', Obj.ToJSON, UTF8Encode(TEncoding.UTF8.GetString(Bytes)));
   finally
     Obj.Free;
   end;
@@ -734,6 +824,43 @@ begin
   finally
     Obj.Free;
   end;
+end;
+
+procedure TSystemJSONTest.Test55_PreserveExponentZeros;
+const
+  Large: Double = 1.5e20;
+  Small: Double = 1.5e-20;
+var
+  Values: TJSONArray;
+begin
+  Values := TJSONArray.Create;
+  try
+    Values.Add(Large);
+    Values.Add(Small);
+    AssertEquals('Preserve the positive exponent', Large,
+      TJSONNumber(Values[0]).AsDouble, 0.0);
+    AssertEquals('Preserve the negative exponent', Small,
+      TJSONNumber(Values[1]).AsDouble, 0.0);
+  finally
+    Values.Free;
+  end;
+end;
+
+procedure TSystemJSONTest.Test56_RejectNonFiniteNumbers;
+  procedure CheckInvalid(const Number: Double);
+  begin
+    try
+      TJSONNumber.Create(Number).Free;
+      Fail('Expected EJSONException for a non-finite number');
+    except
+      on E: EJSONException do
+        AssertTrue('Expected a diagnostic', E.Message <> '');
+    end;
+  end;
+begin
+  CheckInvalid(Infinity);
+  CheckInvalid(NegInfinity);
+  CheckInvalid(NaN);
 end;
 
 { TJSONPair tests }
@@ -1018,6 +1145,41 @@ begin
     AssertEquals('Value should be NYC', 'NYC', TJSONString(Value).Value);
   finally
     Obj.Free;
+  end;
+end;
+
+procedure TSystemJSONTest.Test93_ArrayPaths;
+var
+  Root: TJSONObject;
+  S: string;
+begin
+  Root := TJSONObject.ParseJSONValue(
+    '{"rows":[[{"name":"Ada"}]],"a.b":1,"a":{"b":2}}') as TJSONObject;
+  try
+    AssertTrue(Root.TryGetValueString('rows[0][0].name', S));
+    AssertEquals('Ada', S);
+    AssertEquals('Ada', Root.GetValueString('rows[0][0].name'));
+    AssertEquals(1, Root.GetValueInt('a.b'));
+    AssertEquals('2', Root.FindValue('a.b').ToJSON);
+    AssertEquals('Ada', Root.GetValue('rows').FindValue('[0][0].name').Value);
+    AssertNull(Root.FindValue('rows[0][1]'));
+    AssertNull(Root.FindValue('rows[-1]'));
+    AssertNull(Root.FindValue('rows[0'));
+    AssertNull(Root.FindValue('rows[0]name'));
+    AssertNull(Root.FindValue('rows[9999999999999999999999]'));
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TSystemJSONTest.Test94_RejectInvalidNumberText;
+begin
+  try
+    TJSONNumber.Create('1,true').Free;
+    Fail('A number constructor must accept only one number');
+  except
+    on E: EJSONException do
+      AssertTrue(E.Message <> '');
   end;
 end;
 

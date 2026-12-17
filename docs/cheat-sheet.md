@@ -1,104 +1,62 @@
-# 📋 SimpleJSON-FP Cheat Sheet
+# SimpleJSON cheat sheet
 
-A comprehensive reference for SimpleJSON-FP's JSON functionality and usage examples.
+[User guide](SimpleJSON.md) · [Class-based API](System.JSON-Compatibility.md) · [Public declarations](../src/SimpleJSON.pas)
 
-> [!NOTE]
-> This library was extracted from [TidyKit-FP](https://github.com/ikelaiah/tidykit-fp). It contains only the JSON functionality from the original library.
+Use `{$mode objfpc}{$H+}` and `uses SimpleJSON;`. The examples below use
+`Obj: IJSONObject`, `Arr: IJSONArray`, `V: IJSONValue` and `Text, Error: string`.
 
-## Table of Contents
+## Read and write
 
-- [📋 SimpleJSON-FP Cheat Sheet](#-simplejson-fp-cheat-sheet)
-  - [Table of Contents](#table-of-contents)
-  - [🔄 JSON Operations](#-json-operations)
-    - [Creating Values](#creating-values)
-    - [Objects](#objects)
-    - [Arrays](#arrays)
-    - [Type Safety](#type-safety)
-    - [Parsing \& Formatting](#parsing--formatting)
-    - [Error Handling](#error-handling)
+| Task | Pascal |
+| --- | --- |
+| Parse or raise `EJSONException` | `V := TJSON.Parse(Text);` |
+| Skip invalid input | `if not TJSON.TryParse(Text, V) then Exit;` |
+| Report invalid input | `if not TJSON.TryParse(Text, V, Error) then WriteLn(Error);` |
+| Write compact JSON | `Text := V.ToString;` |
+| Indent an existing value | `Text := V.ToString(True);` |
+| Reformat text | `Text := TJSON.PrettyPrint(Text);` or `Text := TJSON.Compact(Text);` |
 
-## 🔄 JSON Operations
+## Build
 
-### Creating Values
-```pascal
-TJSON.Obj                   // Empty object: {}
-TJSON.Arr                   // Empty array: []
-TJSON.Str('text')           // String: "text"
-TJSON.Int(123)              // Integer: 123
-TJSON.Num(123.45)           // Number: 123.45
-TJSON.Bool(True)            // Boolean: true
-TJSON.Null                  // Null: null
-```
+| Result | Pascal |
+| --- | --- |
+| `{}` | `Obj := TJSON.Obj;` |
+| `[]` | `Arr := TJSON.Arr;` |
+| `"text"` | `V := TJSON.Str('text');` |
+| `42` | `V := TJSON.Int(42);` |
+| `0.25` | `V := TJSON.Num(0.25);` |
+| `true` | `V := TJSON.Bool(True);` |
+| `null` | `V := TJSON.Null;` |
 
-### Objects
-```pascal
-// Add values
-Obj.Add('str', 'value')     // Add string
-Obj.Add('num', 123)         // Add integer
-Obj.Add('dec', 123.45)      // Add decimal
-Obj.Add('bool', True)       // Add boolean
-Obj.Add('null', TJSON.Null) // Add null
+`Add` accepts Pascal strings, integers, doubles, booleans or JSON interfaces.
+Indexed assignment takes an `IJSONValue`.
 
-// Access values
-Value := Obj['key']         // Get value
-Exists := Obj.Contains('key')
-Obj.Remove('key')           // Remove key
-Count := Obj.Count          // Number of items
-Keys := Obj.Names           // Get keys in order
+## Edit
 
-// Extract (convenience)
-Val := ExtractValue(Obj, 'key')  // Gets value and removes key; returns IJSONValue
-```
+| Task | Object | Array |
+| --- | --- | --- |
+| Add | `Obj.Add('tasks', Arr);` | `Arr.Add('parse');` |
+| Read | `V := Obj['tasks'];` | `V := Arr[0];` |
+| Replace | `Obj['name'] := TJSON.Str('Atlas');` | `Arr[0] := TJSON.Str('format');` |
+| Store JSON null | `Obj['name'] := TJSON.Null;` | `Arr[0] := TJSON.Null;` |
+| Remove | `Obj.Remove('tasks');` | `Arr.Delete(0);` |
+| Count | `Obj.Count` | `Arr.Count` |
+| Iterate | `for Key in Obj.Names do WriteLn(Key);` | `for I := 0 to Arr.Count - 1 do WriteLn(Arr[I].ToString);` |
 
-### Arrays
-```pascal
-// Add values
-Arr.Add('text')            // Add string
-Arr.Add(123)               // Add integer
-Arr.Add(123.45)            // Add decimal
-Arr.Add(True)              // Add boolean
+`V := ExtractValue(Obj, 'tasks');` removes the field and keeps the value.
+`Arr.Clear;` removes every element. Use `Obj.Contains('tasks')` to test
+membership even when the field contains `null`.
 
-// Access values
-Value := Arr[0]            // Get value
-Arr.Delete(0)              // Delete item
-Arr.Clear                  // Remove all
-Count := Arr.Count         // Number of items
-```
+## Read an optional field
 
-### Type Safety
-```pascal
-// Safe type checking
-if Value.IsString then S := Value.AsString
-if Value.IsNumber then
-begin
-  if Frac(Value.AsNumber) = 0 then
-    I := Value.AsInteger   // Only for whole numbers
-  else
-    D := Value.AsNumber    // For any number
-end
-if Value.IsBoolean then B := Value.AsBoolean
-if Value.IsObject then O := Value.AsObject
-if Value.IsArray then A := Value.AsArray
-if Value.IsNull then ...  // Handle null
-```
+| Condition, in order | Meaning |
+| --- | --- |
+| `V = nil` | Missing key or out-of-range index. Stop here. |
+| `V.IsNull` | Explicit JSON null |
+| `V.IsString` | Read `V.AsString` for text or `V.ToString` for quoted JSON |
+| `V.IsNumber` | Read `V.AsNumber` or `V.AsInteger` for a whole, in-range number |
+| `V.IsBoolean` | Read `V.AsBoolean` |
+| `V.IsObject` | Read `V.AsObject` |
+| `V.IsArray` | Read `V.AsArray` |
 
-### Parsing & Formatting
-```pascal
-// Parse JSON
-Value := TJSON.Parse('{"key":"value"}')
-Success := TJSON.TryParse(JSON, Value)
-
-// Format JSON
-Pretty := Value.ToString(True)   // With indentation
-Compact := Value.ToString(False) // Without whitespace
-```
-
-### Error Handling
-```pascal
-try
-  Value := TJSON.Parse(JSON);
-except
-  on E: EJSONException do
-    // Handle JSON errors
-end;
-```
+See the [complete input checks](SimpleJSON.md#read-an-unfamiliar-document).
