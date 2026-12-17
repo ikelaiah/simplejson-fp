@@ -7,16 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-18
+
+SimpleJSON now preserves the original digits when reformatting JSON and reports
+where parsing failed. Both APIs share the same syntax checks.
+
+**Upgrading from 1.1.0** — Include Free Pascal's `fcl-stl` package for the
+`ghashmap` unit. Both parsers now reject documents with more than 256 nested
+objects or arrays, counting the root container as level one.
+
 ### Added
 
 - `TJSON.TryParse(Text, Value, Diagnostic)` returns a message on failure and clears it on success. The two-argument call still works.
 - `System.JSON` supports paths such as `users[0].name` and `rows[0][1]`. Typed object getters prefer an exact key before trying a path.
 - The guides include runnable programs, expected output and diagrams of the value tree, parser and ownership rules.
+- Added 21 regression tests for a total of 128, covering number round trips, Unicode, diagnostics, array paths and object keys.
 
 ### Changed
 
-- SimpleJSON now uses Free Pascal's `ghashmap` unit from `fcl-stl` for object lookups. This avoids the FPC 3.2.2 generic dictionary warnings while retaining insertion order.
-- Both APIs use one scanner and grammar. Parse errors report one-based byte positions. The parser accepts up to 256 nested containers.
+- Object lookups use `ghashmap` to avoid FPC 3.2.2 generic dictionary warnings while retaining insertion order.
+- Parse errors report one-based byte positions in both APIs.
 - SimpleJSON preserves parsed number text when writing, including trailing fractional zeros and large integer digits. Numeric access still uses `Double`.
 - The examples finish without waiting for keyboard input. The basic example writes only JSON.
 
@@ -26,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reject incomplete strings, invalid escapes and unpaired surrogates. Decode escaped characters as UTF-8 in both APIs.
 - Reject malformed number text and non-finite doubles in `System.JSON`. Release the parsed root when trailing input invalidates a document.
 - Use a temporary file in the advanced example to protect an existing `config.json`.
+
+[Compare 1.1.0 with 1.2.0](https://github.com/ikelaiah/simplejson-fp/compare/v1.1.0...v1.2.0)
 
 ## [1.1.0] - 2025-12-16
 

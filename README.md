@@ -4,7 +4,7 @@ Read, edit and write JSON in Free Pascal. The `SimpleJSON` unit gives you
 reference-counted objects and arrays. The `System.JSON` unit provides a
 class-based API for porting Delphi code.
 
-[User guide](docs/SimpleJSON.md) · [Cheat sheet](docs/cheat-sheet.md) · [Delphi migration](docs/System.JSON-Compatibility.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
+[Release 1.2.0](https://github.com/ikelaiah/simplejson-fp/releases/tag/v1.2.0) · [User guide](docs/SimpleJSON.md) · [Cheat sheet](docs/cheat-sheet.md) · [Delphi migration](docs/System.JSON-Compatibility.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
 
 ## Edit your first document
 
